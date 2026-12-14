@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from selenium.webdriver.remote.webdriver import WebDriver
-from selenium.webdriver.remote.webelement import WebElement
+from playwright.sync_api import Locator, Page
 
 from src.core.logger import get_logger
 from src.models.workflow_models import LocatorDefinition
@@ -18,45 +17,43 @@ logger = get_logger("base_component")
 class BaseComponent(BasePage):
     """A section/component scoped to a container element.
 
-    Extends :class:`BasePage` so all the same interaction helpers are available,
-    but ``find()`` and ``find_all()`` are resolved within the container's DOM
+    Extends :class:`BasePage` so all the same interaction helpers are
+    available. Overriding ``_scope`` to the container's root ``Locator``
+    means every inherited method (``find``, ``safe_click``,
+    ``clear_and_type``, etc.) is automatically scoped to the component's DOM
     subtree when a root locator is provided.
     """
 
     def __init__(
         self,
-        driver: WebDriver,
+        driver: Page,
         wait_manager: WaitManager,
         root_locator: Optional[LocatorDefinition] = None,
         screenshot_manager: Optional[ScreenshotManager] = None,
     ) -> None:
         super().__init__(driver, wait_manager, screenshot_manager)
         self._root_locator = root_locator
-        self._root_element: Optional[WebElement] = None
+        self._root: Optional[Locator] = None
 
-    def get_root(self) -> Optional[WebElement]:
-        """Return the container element, or ``None`` if no root locator is set."""
+    def get_root(self) -> Optional[Locator]:
+        """Return the container's root ``Locator``, or ``None`` if no root locator is set."""
         if self._root_locator is None:
             return None
-        loc = LocatorResolver.resolve(self._root_locator)
-        self._root_element = self._wm.wait_present(loc)  # type: ignore[assignment]
-        return self._root_element
+        if self._root is None:
+            self._root = LocatorResolver.resolve(self._root_locator, self._driver)
+        return self._root
 
-    def find_in_root(self, locator: LocatorDefinition, name: str = "") -> WebElement:
+    @property
+    def _scope(self):
+        return self.get_root() or self._driver
+
+    def find_in_root(self, locator: LocatorDefinition, name: str = "") -> Locator:
         """Find an element scoped to the component root container.
 
         Falls back to a page-level search if no root locator is configured.
         """
-        root = self.get_root()
-        if root is None:
-            return self.find(locator, name)
-        loc = LocatorResolver.resolve(locator, name)
-        return root.find_element(*loc)
+        return self.find(locator, name)
 
-    def find_all_in_root(self, locator: LocatorDefinition) -> List[WebElement]:
+    def find_all_in_root(self, locator: LocatorDefinition) -> List[Locator]:
         """Find all elements scoped to the component root container."""
-        root = self.get_root()
-        if root is None:
-            return self.find_all(locator)
-        loc = LocatorResolver.resolve(locator)
-        return root.find_elements(*loc)
+        return self.find_all(locator)

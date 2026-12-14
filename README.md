@@ -1,6 +1,6 @@
 # UI Workflow Automation Framework
 
-A data-driven Selenium test automation framework in Python 3.9.13. Workflows are defined entirely in JSON — no Python code changes are needed to add new test scenarios. The framework reads a workflow file, validates it, opens a browser, and executes a hierarchy of tabs → pages → sections → elements with full AJAX synchronisation support.
+A data-driven Playwright test automation framework in Python 3.9.13. Workflows are defined entirely in JSON — no Python code changes are needed to add new test scenarios. The framework reads a workflow file, validates it, opens a browser, and executes a hierarchy of tabs → pages → sections → elements with full AJAX synchronisation support.
 
 ---
 
@@ -26,13 +26,15 @@ A data-driven Selenium test automation framework in Python 3.9.13. Workflows are
 | Dependency | Version |
 |---|---|
 | Python | 3.9.13 |
-| Google Chrome | Latest stable |
-| selenium | ≥ 4.15 |
+| playwright | ≥ 1.40 |
 | pydantic | ≥ 2.0 |
 | pytest | ≥ 7.4 |
 | PyYAML | ≥ 6.0 |
 | python-dotenv | ≥ 1.0 |
-| webdriver-manager | ≥ 4.0 |
+
+Playwright manages its own browser binaries (Chromium, Firefox, and the
+Chrome/Edge channels) — no separate browser or driver install is required
+beyond the `playwright install` step below.
 
 ---
 
@@ -53,12 +55,15 @@ source .venv/bin/activate
 # 3. Install dependencies
 pip install -r requirements.txt
 
-# 4. Copy the example environment file
+# 4. Install the Playwright browser binaries (one-time, or after upgrading playwright)
+playwright install chromium firefox msedge
+# On Linux CI runners, install OS dependencies too:
+# playwright install --with-deps chromium firefox msedge
+
+# 5. Copy the example environment file
 cp .env.example .env
 # Edit .env to set BASE_URL and any overrides for your environment
 ```
-
-> **Note on ChromeDriver:** `webdriver-manager` automatically downloads the correct ChromeDriver binary for your installed Chrome version. If you are in a locked-down environment, set `driver_path` manually or place the binary on `PATH`.
 
 ---
 
@@ -75,8 +80,8 @@ ui-workflow-automation/
 │   ├── actions/                # Action dispatch layer (element_actions, action_factory, value_resolver)
 │   ├── core/                   # Enums, exceptions, constants, logger, config
 │   ├── data/                   # JSON loader and semantic validator
-│   ├── driver/                 # WebDriver factory and lifecycle manager
-│   ├── locators/               # Locator resolver (JSON → Selenium By)
+│   ├── driver/                 # Playwright browser/context/page factory and lifecycle manager
+│   ├── locators/               # Locator resolver (JSON → Playwright Locator)
 │   ├── models/                 # Pydantic domain models (workflow, element, result)
 │   ├── ui/                     # BasePage, BaseComponent, DynamicPage, DynamicSection
 │   ├── utils/                  # File helpers, string utilities, screenshot manager
@@ -130,7 +135,6 @@ Place environment-specific settings in `configs/env.<name>.yaml`:
 base_url: "http://localhost:3000"
 browser: chrome
 headless: false
-implicit_wait: 0
 page_load_timeout: 30
 explicit_wait_timeout: 10
 ajax_idle_timeout: 15
@@ -148,6 +152,7 @@ window_height: 1080
 | `BASE_URL` | _(from YAML)_ | Override base URL for all navigation |
 | `BROWSER` | `chrome` | `chrome`, `firefox`, or `edge` |
 | `HEADLESS` | `false` | `true` to suppress browser window |
+| `IMPLICIT_WAIT` | `0` | **Deprecated, no effect.** Playwright always auto-waits per action; this is accepted for backward compatibility with existing config files and logs a warning if set to a non-zero value. |
 | `PAGE_LOAD_TIMEOUT` | `30` | Seconds before page load times out |
 | `EXPLICIT_WAIT_TIMEOUT` | `10` | Default explicit wait timeout |
 | `AJAX_IDLE_TIMEOUT` | `15` | Timeout for jQuery/AJAX idle checks |
@@ -310,7 +315,7 @@ A workflow file describes the full test execution tree. The engine iterates ever
 | Action | Description |
 |---|---|
 | `input` | Clear field and type text |
-| `click` | Smart click (scroll into view, wait for clickable, retry on intercept) |
+| `click` | Smart click (scroll into view, then click — Playwright auto-waits for visible/stable/enabled/unobscured) |
 | `select_by_text` | Select a `<select>` option by visible text |
 | `select_by_value` | Select a `<select>` option by `value` attribute |
 | `select_by_index` | Select a `<select>` option by zero-based index |
@@ -458,10 +463,10 @@ WorkflowEngine
 |---|---|---|
 | Domain models | `src/models/` | Pydantic types; validates JSON structure at parse time |
 | Data I/O | `src/data/` | File loading, JSON parsing, semantic validation |
-| Driver | `src/driver/` | Browser creation and lifecycle (Chrome / Firefox / Edge) |
-| Locators | `src/locators/` | Translates `{ by, value }` JSON to `(selenium.By, str)` |
-| Waits | `src/waits/` | All explicit waits: `WaitManager`, custom `ExpectedCondition` implementations, `AjaxMonitor`, `PageReadinessChecker` |
-| UI | `src/ui/` | `BasePage` and `BaseComponent` — all Selenium interaction primitives |
+| Driver | `src/driver/` | Browser creation and lifecycle (Chrome / Firefox / Edge, via Playwright) |
+| Locators | `src/locators/` | Translates `{ by, value }` JSON to a Playwright `Locator` |
+| Waits | `src/waits/` | All explicit waits: `WaitManager` (wraps `expect()`), custom poll predicates in `expected_states`, `AjaxMonitor`, `PageReadinessChecker` |
+| UI | `src/ui/` | `BasePage` and `BaseComponent` — all Playwright interaction primitives |
 | Actions | `src/actions/` | `ElementActions` (per-action dispatch), `ActionFactory` (pre/post wait lifecycle), `ValueResolver` (variable substitution hook) |
 | Workflow | `src/workflow/` | `WorkflowEngine` (traversal), `Navigator` (URL routing), `ResultCollector` (step results), `ExecutionContext` (location tracking) |
 | Utils | `src/utils/` | File helpers, string utilities, screenshot capture |

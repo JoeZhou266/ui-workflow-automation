@@ -15,14 +15,11 @@ DEFAULT_WINDOW_HEIGHT: int = 1080
 SCREENSHOT_DIR: str = "reports/screenshots"
 SCREENSHOT_DATE_FORMAT: str = "%Y%m%d_%H%M%S"
 
-# Retry
-DEFAULT_STALE_RETRY_COUNT: int = 3
-
-# AJAX check JS snippets (kept minimal and defensive)
-JS_DOCUMENT_READY: str = "return document.readyState === 'complete';"
-JS_JQUERY_ACTIVE: str = (
-    "return (typeof jQuery !== 'undefined') ? jQuery.active === 0 : true;"
-)
+# AJAX check JS snippets (kept minimal and defensive).
+# Bare expressions, not function bodies with `return` — page.evaluate()
+# evaluates a plain string as an expression directly.
+JS_DOCUMENT_READY: str = "document.readyState === 'complete'"
+JS_JQUERY_ACTIVE: str = "typeof jQuery !== 'undefined' ? jQuery.active === 0 : true"
 
 # Config
 DEFAULT_ENV: str = "dev"

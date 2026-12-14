@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from selenium.webdriver.remote.webdriver import WebDriver
-from selenium.webdriver.support import expected_conditions as EC
+from playwright.sync_api import Page
 
 from src.core.exceptions import PageLoadError
 from src.core.exceptions import WaitTimeoutError
@@ -25,7 +24,7 @@ class PageReadinessChecker:
     - The configured locator/condition
     """
 
-    def __init__(self, driver: WebDriver, wait_manager: WaitManager) -> None:
+    def __init__(self, driver: Page, wait_manager: WaitManager) -> None:
         self._driver = driver
         self._wm = wait_manager
 
@@ -65,17 +64,17 @@ class PageReadinessChecker:
 
             if criteria.spinner_locator:
                 logger.debug("[%s] Waiting for spinner to disappear", ctx)
-                loc = LocatorResolver.resolve(criteria.spinner_locator)
+                loc = LocatorResolver.resolve(criteria.spinner_locator, self._driver)
                 try:
-                    self._wm.wait_invisible(loc, timeout=timeout)
+                    self._wm.wait_hidden(loc, timeout=timeout)
                 except WaitTimeoutError:
                     logger.debug("[%s] Spinner did not disappear — continuing", ctx)
 
             if criteria.overlay_locator:
                 logger.debug("[%s] Waiting for overlay to disappear", ctx)
-                loc = LocatorResolver.resolve(criteria.overlay_locator)
+                loc = LocatorResolver.resolve(criteria.overlay_locator, self._driver)
                 try:
-                    self._wm.wait_invisible(loc, timeout=timeout)
+                    self._wm.wait_hidden(loc, timeout=timeout)
                 except WaitTimeoutError:
                     logger.debug("[%s] Overlay did not disappear — continuing", ctx)
 

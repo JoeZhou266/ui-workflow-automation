@@ -1,4 +1,4 @@
-"""Unit tests for ElementActions and ActionFactory using mocked Selenium."""
+"""Unit tests for ElementActions and ActionFactory using a mocked Page."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch, call
@@ -126,7 +126,7 @@ class TestElementActions:
         mock_el = MagicMock()
         mock_page.wait_for_present.return_value = mock_el
         executor.execute(el, value="/path/to/file.pdf")
-        mock_el.send_keys.assert_called_once_with("/path/to/file.pdf")
+        mock_el.set_input_files.assert_called_once_with("/path/to/file.pdf")
 
     def test_upload_without_value_raises(self, executor):
         from src.core.exceptions import ElementActionError

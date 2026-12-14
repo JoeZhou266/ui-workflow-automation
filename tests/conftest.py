@@ -63,11 +63,11 @@ def app_config(request) -> AppConfig:
 
 @pytest.fixture(scope="function")
 def driver(app_config: AppConfig):
-    """Function-scoped WebDriver. Created fresh for each test and quit on teardown."""
+    """Function-scoped Playwright Page. Created fresh for each test and closed on teardown."""
     from src.driver.driver_manager import DriverManager
     manager = DriverManager(app_config)
-    web_driver = manager.start()
-    yield web_driver
+    page = manager.start()
+    yield page
     manager.stop()
 
 

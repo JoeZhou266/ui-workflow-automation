@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from urllib.parse import urljoin
 
-from selenium.webdriver.remote.webdriver import WebDriver
+from playwright.sync_api import Page
 
 from src.core.logger import get_logger
 from src.models.workflow_models import PageDefinition
@@ -13,7 +13,7 @@ logger = get_logger("navigator")
 class Navigator:
     """Handles browser URL navigation for the workflow engine."""
 
-    def __init__(self, driver: WebDriver, base_url: str = "") -> None:
+    def __init__(self, driver: Page, base_url: str = "") -> None:
         self._driver = driver
         self._base_url = base_url.rstrip("/")
 
@@ -21,7 +21,7 @@ class Navigator:
         """Navigate to the workflow start URL."""
         url = self._resolve_url(start_url)
         logger.info("Navigating to start URL: %s", url)
-        self._driver.get(url)
+        self._driver.goto(url)
 
     def navigate_to_page(self, page: PageDefinition) -> None:
         """Navigate to a page's path if one is defined.
@@ -34,7 +34,7 @@ class Navigator:
             return
         url = self._resolve_url(page.path)
         logger.info("Navigating to page '%s': %s", page.name, url)
-        self._driver.get(url)
+        self._driver.goto(url)
 
     def _resolve_url(self, path: str) -> str:
         if path.startswith(("http://", "https://")):

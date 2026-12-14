@@ -18,6 +18,9 @@ from src.core.constants import (
     DEFAULT_WINDOW_WIDTH,
     SCREENSHOT_DIR,
 )
+from src.core.logger import get_logger
+
+logger = get_logger("config")
 
 
 class AppConfig:
@@ -35,6 +38,13 @@ class AppConfig:
         self.browser: str = self._resolve("BROWSER", "browser", "chrome").lower()
         self.headless: bool = self._resolve_bool("HEADLESS", "headless", False)
         self.implicit_wait: int = int(self._resolve("IMPLICIT_WAIT", "implicit_wait", 0))
+        if self.implicit_wait:
+            logger.warning(
+                "implicit_wait=%s is set but has no effect under Playwright "
+                "(locators always auto-wait per action) — remove it from your "
+                "config.",
+                self.implicit_wait,
+            )
         self.page_load_timeout: int = int(
             self._resolve("PAGE_LOAD_TIMEOUT", "page_load_timeout", DEFAULT_PAGE_LOAD_TIMEOUT)
         )
