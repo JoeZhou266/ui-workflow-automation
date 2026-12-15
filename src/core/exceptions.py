@@ -104,3 +104,23 @@ class SkipElementSignal(FrameworkError):
         ctx = f" (element='{element_name}')" if element_name else ""
         super().__init__(f"Element not visible — skipping{ctx}")
         self.element_name = element_name
+
+
+class WorkflowAbortSignal(FrameworkError):
+    """Raised when a page/section-level validation fails with ``on_fail="abort"``.
+
+    This is a control-flow signal, not an error. WorkflowEngine catches it
+    once in ``run()`` and stops iterating remaining tabs/pages/sections — the
+    already-collected StepResults (including the FAILED validation step
+    itself, recorded before this is raised) and the final summary are
+    unaffected; the run finishes normally, just early.
+    """
+
+    def __init__(self, validation_name: str = "", reason: str = "") -> None:
+        ctx = f" (validation='{validation_name}')" if validation_name else ""
+        message = f"Workflow aborted{ctx}"
+        if reason:
+            message += f": {reason}"
+        super().__init__(message)
+        self.validation_name = validation_name
+        self.reason = reason

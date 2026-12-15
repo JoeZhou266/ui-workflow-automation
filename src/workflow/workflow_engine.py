@@ -1,22 +1,30 @@
 from __future__ import annotations
 
 import time
-from typing import Optional
+from typing import List, Optional
 
 from playwright.sync_api import Page
 
 from src.actions.action_factory import ActionFactory
 from src.actions.value_resolver import resolve_dynamic_value
 from src.core.constants import INDEX_PARAM_NAME, INDEX_TOKEN
-from src.core.enums import FailurePhase
-from src.core.exceptions import ElementActionError, PageLoadError, SkipElementSignal, WaitTimeoutError
+from src.core.enums import ActionType, FailurePhase
+from src.core.exceptions import (
+    ElementActionError,
+    PageLoadError,
+    SkipElementSignal,
+    WaitTimeoutError,
+    WorkflowAbortSignal,
+)
 from src.core.logger import get_logger
 from src.models.element_models import ExecutionSummary
 from src.models.workflow_models import (
+    AssertionDefinition,
     ElementDefinition,
     PageDefinition,
     SectionDefinition,
     TabDefinition,
+    WaitConditionDefinition,
     WorkflowDefinition,
 )
 from src.ui.base_page import BasePage
@@ -73,7 +81,11 @@ class WorkflowEngine:
         self._navigator.open_start_url(self._definition.start_url)
 
         for tab in self._definition.ordered_tabs:
-            self._run_tab(tab, ctx.at_tab(tab.name))
+            try:
+                self._run_tab(tab, ctx.at_tab(tab.name))
+            except WorkflowAbortSignal as exc:
+                logger.warning("=== Workflow ABORTED: %s ===", exc)
+                break
 
         self._collector.finish()
         logger.info("=== Workflow END: %s ===", self._definition.workflow_name)
@@ -112,6 +124,12 @@ class WorkflowEngine:
 
         for section in page.ordered_sections:
             self._run_section(section, ctx.at_section(section.name))
+
+        # Page-level validations run once every section on this page has
+        # finished (including each section's own validations below). No
+        # natural section to attribute these to, so they're recorded under
+        # the "<validations>" sentinel section name.
+        self._run_validations(page.validations, ctx.at_section("<validations>"))
 
     def _run_section(self, section: SectionDefinition, ctx: ExecutionContext) -> None:
         logger.info("[Section] %s", section.name)
@@ -156,6 +174,11 @@ class WorkflowEngine:
                         concrete_elem, dyn_section, ctx.at_element(concrete_name),
                         params_override=merged_params,
                     )
+
+        # Section-level validations run once every element above (including
+        # any index_range expansion) has executed. ctx is already scoped to
+        # this section, so these are recorded under the section's own name.
+        self._run_validations(section.validations, ctx)
 
     @staticmethod
     def _substitute_index(element: ElementDefinition, i: int) -> ElementDefinition:
@@ -238,6 +261,61 @@ class WorkflowEngine:
                 screenshot_path=screenshot,
                 duration_ms=duration_ms,
             )
+
+    def _run_validations(
+        self,
+        validations: Optional[List[AssertionDefinition]],
+        ctx: ExecutionContext,
+    ) -> None:
+        """Run page/section-level validations after their elements finish.
+
+        Each validation resolves through the exact same path as a
+        per-element assertion (``ElementActions._assert``): build a
+        ``WaitConditionDefinition`` from the ``AssertionDefinition`` fields
+        and call ``WaitManager.wait_for_condition``. A failure is always
+        recorded first (tagged ``FailurePhase.ASSERTION``); ``on_fail`` then
+        decides whether to continue to the next validation/section/page
+        (default) or raise ``WorkflowAbortSignal`` to stop the entire run.
+        """
+        if not validations:
+            return
+
+        for validation in validations:
+            name = validation.name or self._synthesize_validation_name(validation)
+            v_ctx = ctx.at_element(name)
+            start_ms = time.monotonic()
+            wait_def = WaitConditionDefinition(
+                condition=validation.condition,
+                timeout=validation.timeout,
+                locator=validation.locator,
+                text_expected=validation.text_expected,
+                attribute_name=validation.attribute_name,
+                attribute_value=validation.attribute_value,
+            )
+
+            try:
+                self._wm.wait_for_condition(wait_def, element_name=name)
+                duration_ms = (time.monotonic() - start_ms) * 1000
+                self._collector.record_pass(v_ctx, ActionType.ASSERT_ONLY, duration_ms=duration_ms)
+
+            except Exception as exc:
+                duration_ms = (time.monotonic() - start_ms) * 1000
+                screenshot = self._take_screenshot(f"validation_failed_{name}")
+                self._collector.record_fail(
+                    v_ctx, ActionType.ASSERT_ONLY, str(exc),
+                    failure_phase=FailurePhase.ASSERTION,
+                    screenshot_path=screenshot,
+                    duration_ms=duration_ms,
+                )
+                if validation.on_fail == "abort":
+                    raise WorkflowAbortSignal(name, str(exc)) from exc
+
+    @staticmethod
+    def _synthesize_validation_name(validation: AssertionDefinition) -> str:
+        """Label a validation for StepResult reporting when ``name`` is unset."""
+        if validation.locator:
+            return f"{validation.condition.value}: {validation.locator.by}={validation.locator.value}"
+        return validation.condition.value
 
     def _take_screenshot(self, name: str) -> Optional[str]:
         """Capture a screenshot, coercing the result to ``Optional[str]``.

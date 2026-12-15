@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -44,7 +44,13 @@ class WaitConditionDefinition(BaseModel):
 
 
 class AssertionDefinition(BaseModel):
-    """Optional post-action verification step."""
+    """Optional post-action verification step.
+
+    Also reused, unchanged, as the shape of page/section-level
+    ``validations`` entries (see :class:`SectionDefinition` /
+    :class:`PageDefinition`) — ``name`` and ``on_fail`` only have meaning
+    there; per-element ``assertions`` leave both at their defaults.
+    """
 
     condition: WaitConditionType
     locator: Optional[LocatorDefinition] = None
@@ -53,6 +59,13 @@ class AssertionDefinition(BaseModel):
     attribute_value: Optional[str] = None
     url_fragment: Optional[str] = None
     timeout: int = Field(default=5, ge=1, le=60)
+    # Page/section-level validations have no parent element to borrow a name
+    # from for StepResult labeling; per-element assertions leave this unset.
+    name: Optional[str] = None
+    # "abort" only has effect for page/section-level validations — it stops
+    # the entire workflow run, not just the current page/section. Ignored
+    # for per-element assertions, which always continue (unchanged behavior).
+    on_fail: Literal["continue", "abort"] = "continue"
 
 
 class LoadCriteria(BaseModel):
@@ -145,6 +158,9 @@ class SectionDefinition(BaseModel):
     locator: Optional[LocatorDefinition] = None
     repeatable: bool = False
     elements: List[ElementDefinition] = Field(default_factory=list)
+    # Run once after every element in this section has executed — checks the
+    # section's end state as a whole, independent of per-element `assertions`.
+    validations: Optional[List[AssertionDefinition]] = None
 
 
 class PageDefinition(BaseModel):
@@ -155,6 +171,9 @@ class PageDefinition(BaseModel):
     path: Optional[str] = None
     load_criteria: Optional[LoadCriteria] = None
     sections: List[SectionDefinition] = Field(default_factory=list)
+    # Run once after every section on this page has executed (and after each
+    # section's own `validations`) — checks the page's end state as a whole.
+    validations: Optional[List[AssertionDefinition]] = None
 
     @property
     def ordered_sections(self) -> List[SectionDefinition]:

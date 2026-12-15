@@ -32,6 +32,7 @@ A data-driven Playwright browser automation framework for Python 3.14. Define br
   - [${env:KEY} config placeholders](#envkey-config-placeholders)
   - [Disambiguating checkboxes by name and value](#disambiguating-checkboxes-by-name-and-value)
   - [Skipping invisible optional elements](#skipping-invisible-optional-elements)
+  - [Validating page/section state after execution](#validating-pagesection-state-after-execution)
   - [Full field reference](#full-field-reference)
 - [Supported Element Types and Actions](#supported-element-types-and-actions)
 - [Synchronisation and Wait Strategies](#synchronisation-and-wait-strategies)
@@ -359,9 +360,36 @@ The loader resolves `$ref` nodes **recursively before validation**. Paths are al
 }
 ```
 
+**A page's (or section's) `validations` list, same as any other array:**
+
+```json
+{
+  "name": "Login Page",
+  "order": 1,
+  "path": "/login",
+  "sections": [ "..." ],
+  "validations": [
+    { "$ref": "./validations/login_succeeded.json" }
+  ]
+}
+```
+
+```json
+// validations/login_succeeded.json
+{
+  "name": "Login succeeded",
+  "condition": "visible",
+  "locator": { "by": "css_selector", "value": ".flash.success" },
+  "timeout": 5,
+  "on_fail": "abort"
+}
+```
+
+This isn't a separate feature bolted onto `validations` — the loader resolves `$ref` by walking the JSON tree looking for the key, with no concept of "this array is tabs" vs "this array is validations." Any list or object anywhere in the document gets the same treatment, so a validation shared across several pages (e.g. "did the save confirmation appear") can live in one file instead of being copy-pasted into each page that checks for it. See [Validating page/section state after execution](#validating-pagesection-state-after-execution) for the full `validations` feature.
+
 **Rules:**
 - A `$ref` object may only contain `$ref` (and optionally `condition` — see below). All other sibling keys are ignored.
-- Works at any depth: tabs, pages, sections, or any nested object or list.
+- Works at any depth: tabs, pages, sections, validations, or any other nested object or list.
 - Missing files raise `WorkflowValidationError` with the file path in the message.
 - Circular references raise `WorkflowValidationError`.
 
@@ -943,6 +971,90 @@ Set `options.skip_if_not_visible: true` on any element to make it conditional. B
 
 ---
 
+### Validating page/section state after execution
+
+Element-level `assertions` check one element right after its own action. `validations` is the equivalent at the **section** and **page** level — it runs once, after every element in that section (or every section on that page) has already executed, to confirm the whole section/page ended up in the expected state rather than just that one step.
+
+Add a `validations` array — a list of `AssertionDefinition` objects, the exact same shape already used for element `assertions` — to a `SectionDefinition` or `PageDefinition`:
+
+```json
+{
+  "name": "Login Page",
+  "order": 1,
+  "path": "/login",
+  "load_criteria": { "...": "..." },
+  "sections": [ "..." ],
+  "validations": [
+    {
+      "name": "Login succeeded",
+      "condition": "visible",
+      "locator": { "by": "css_selector", "value": ".flash.success" },
+      "timeout": 5,
+      "on_fail": "abort"
+    }
+  ]
+}
+```
+
+```json
+{
+  "name": "Checkboxes",
+  "order": 1,
+  "locator": { "by": "id", "value": "checkboxes" },
+  "elements": [ "..." ],
+  "validations": [
+    {
+      "name": "Both checkboxes reflect final state",
+      "condition": "selected",
+      "locator": { "by": "css_selector", "value": "input[type='checkbox']:nth-of-type(1)" },
+      "timeout": 5
+    }
+  ]
+}
+```
+
+**Resolution** is identical to element `assertions` — the same `WaitConditionType` values, the same `${param}`/`${index}` expansion, the same `WaitManager` underneath. No new wait primitives exist; `validations` is purely a new *place* to attach the existing assertion mechanism.
+
+**`name`** labels the validation's own `StepResult` (`element_name`), since — unlike an element assertion — there's no parent element to borrow a name from. When omitted, a label is synthesized from the condition and locator (e.g. `"visible: css_selector=.flash.success"`).
+
+**`on_fail`** controls what happens when the validation fails, after it's already been recorded as a FAILED `StepResult` with `failure_phase: "assertion"`:
+
+| `on_fail` | Behaviour |
+|---|---|
+| `"continue"` (default) | Matches every other failure in the engine — execution proceeds to the next section/page/tab. |
+| `"abort"` | Stops the **entire workflow run** — no further tabs, pages, sections, or elements execute. Intended for a validation critical enough that nothing downstream is meaningful if it fails (e.g. a login never actually succeeded). `ExecutionSummary` is still returned normally — `run()` finishes and summarizes whatever ran before the abort; it does not raise out to the caller. |
+
+**Where section-level validations are recorded:** under the real section's name, same as its elements — so they show up alongside that section's own steps in the report. **Where page-level validations are recorded:** under a `"<validations>"` sentinel `section_name`, since a page-level check has no section of its own to attribute to.
+
+`on_fail` has no effect on per-element `assertions` (inside an `ElementDefinition`) — those always continue, unchanged from before this feature existed; `"abort"` only has teeth for `validations` at the section/page level.
+
+**`validations` entries support `$ref`**, same as tabs/pages/sections (see [Splitting workflows with $ref file references](#splitting-workflows-with-ref-file-references)) — the resolver has no special knowledge of where in the tree a `$ref` appears, so a shared check can be split into its own file and reused across pages:
+
+```json
+// testdata/workflows/validations/login_succeeded.json
+{
+  "name": "Login succeeded",
+  "condition": "visible",
+  "locator": { "by": "css_selector", "value": ".flash.success" },
+  "timeout": 5,
+  "on_fail": "abort"
+}
+```
+
+```json
+{
+  "name": "Login Page",
+  "order": 1,
+  "path": "/login",
+  "sections": [ "..." ],
+  "validations": [
+    { "$ref": "./validations/login_succeeded.json" }
+  ]
+}
+```
+
+---
+
 ### Full field reference
 
 #### WorkflowDefinition (root)
@@ -980,6 +1092,7 @@ Set `options.skip_if_not_visible: true` on any element to make it conditional. B
 | `path` | string | | Optional path appended to `base_url` for direct navigation |
 | `load_criteria` | object | | `LoadCriteria` — defines when the page is ready |
 | `sections` | array | | List of `SectionDefinition` (or `$ref` nodes) |
+| `validations` | array | | `AssertionDefinition` checks run once after every section on this page finishes — see [Validating page/section state after execution](#validating-pagesection-state-after-execution) |
 
 #### SectionDefinition
 
@@ -990,6 +1103,7 @@ Set `options.skip_if_not_visible: true` on any element to make it conditional. B
 | `locator` | object | | Optional root locator — scopes element searches to a container |
 | `repeatable` | boolean | | Reserved for future repeating-section support |
 | `elements` | array | | List of `ElementDefinition` |
+| `validations` | array | | `AssertionDefinition` checks run once after every element in this section finishes — see [Validating page/section state after execution](#validating-pagesection-state-after-execution) |
 
 #### ElementDefinition
 
@@ -1007,6 +1121,21 @@ Set `options.skip_if_not_visible: true` on any element to make it conditional. B
 | `retryable` | boolean | | Retry on failure |
 | `retry_count` | integer | | Number of retries (max 10) |
 | `options` | object | | Extra per-action options. Supported keys: `skip_if_not_visible: true`, `trigger_change_event: true` |
+
+#### AssertionDefinition
+
+Used both for an element's `assertions` and for a section's/page's `validations` — same shape either way.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `condition` | string | ✓ | Wait condition type — see [Wait Condition Types](#wait-condition-types) |
+| `locator` | object | | Target element locator |
+| `text_expected` | string | | Expected text for `text_equals` / `text_contains` / `url_contains` |
+| `attribute_name` | string | | Attribute name for `attribute_equals` / `attribute_contains` |
+| `attribute_value` | string | | Expected attribute value |
+| `timeout` | integer | `5` | Max seconds to wait (1–60) |
+| `name` | string | | Labels the `StepResult` for section/page-level `validations`; unused by element-level `assertions` (which borrow the parent element's name) |
+| `on_fail` | `"continue"` \| `"abort"` | `"continue"` | For section/page-level `validations` only: whether a failure stops just this check (default) or the entire workflow run. No effect on element-level `assertions`. |
 
 #### LoadCriteria / WaitConditionDefinition
 
@@ -1316,8 +1445,8 @@ class StepResult(BaseModel):
 
 On failure the engine automatically:
 1. Captures a timestamped PNG to `screenshots_dir`
-2. Records `failure_phase` so you know whether the failure occurred during page load, pre-wait, the interaction itself, or post-wait
-3. Continues executing remaining elements (fail-and-continue behaviour)
+2. Records `failure_phase` so you know whether the failure occurred during page load, pre-wait, the interaction itself, post-wait, or a section/page-level `validations` check (`assertion`)
+3. Continues executing remaining elements (fail-and-continue behaviour) — **except** a `validations` entry with `on_fail: "abort"`, which stops the entire run after recording its own FAILED step; see [Validating page/section state after execution](#validating-pagesection-state-after-execution)
 
 ---
 

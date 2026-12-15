@@ -147,6 +147,83 @@ class TestWorkflowLoader:
         assert wf.tabs[1].name == "Summary"
         assert wf.tabs[1].pages[0].name == "Summary Page"
 
+    def test_load_resolves_page_validations_ref(self, tmp_path):
+        """A $ref inside a page's `validations` list resolves to an AssertionDefinition.
+
+        resolve_refs() is fully generic over the JSON tree (no special-casing
+        of tabs/pages/sections), so this works with zero loader/resolver
+        changes — this test locks that behaviour down against regression.
+        """
+        validation_data = {
+            "name": "Login succeeded",
+            "condition": "visible",
+            "locator": {"by": "css_selector", "value": ".flash.success"},
+            "timeout": 5,
+            "on_fail": "abort",
+        }
+        validations_dir = tmp_path / "validations"
+        validations_dir.mkdir()
+        (validations_dir / "login_succeeded.json").write_text(
+            json.dumps(validation_data), encoding="utf-8"
+        )
+
+        workflow_data = {
+            "workflow_name": "RefValidationTest",
+            "start_url": "https://example.com",
+            "tabs": [{
+                "name": "T1", "order": 1,
+                "pages": [{
+                    "name": "P1", "order": 1, "sections": [],
+                    "validations": [{"$ref": "validations/login_succeeded.json"}],
+                }],
+            }],
+        }
+        wf_path = tmp_path / "workflow.json"
+        wf_path.write_text(json.dumps(workflow_data), encoding="utf-8")
+
+        wf = WorkflowLoader.load(wf_path)
+        page = wf.tabs[0].pages[0]
+        assert len(page.validations) == 1
+        assert page.validations[0].name == "Login succeeded"
+        assert page.validations[0].on_fail == "abort"
+        assert page.validations[0].locator.value == ".flash.success"
+
+    def test_load_resolves_section_validations_ref(self, tmp_path):
+        """Same $ref resolution, but inside a section's `validations` list."""
+        validation_data = {"condition": "selected", "locator": {"by": "id", "value": "cb1"}}
+        (tmp_path / "check.json").write_text(json.dumps(validation_data), encoding="utf-8")
+
+        workflow_data = {
+            "workflow_name": "RefValidationTest",
+            "start_url": "https://example.com",
+            "tabs": [{
+                "name": "T1", "order": 1,
+                "pages": [{
+                    "name": "P1", "order": 1,
+                    "sections": [{
+                        "name": "S1", "order": 1, "elements": [],
+                        "validations": [{"$ref": "check.json"}],
+                    }],
+                }],
+            }],
+        }
+        wf_path = tmp_path / "workflow.json"
+        wf_path.write_text(json.dumps(workflow_data), encoding="utf-8")
+
+        wf = WorkflowLoader.load(wf_path)
+        section = wf.tabs[0].pages[0].sections[0]
+        assert len(section.validations) == 1
+        assert section.validations[0].condition.value == "selected"
+
+    def test_load_nested_ref_validations_fixture(self):
+        """Real fixture: testdata/workflows/nested_ref_validations_workflow.json."""
+        fixture = Path(__file__).parent.parent.parent / "testdata/workflows/nested_ref_validations_workflow.json"
+        wf = WorkflowLoader.load(fixture)
+        validation = wf.tabs[0].pages[0].validations[0]
+        assert validation.name == "Login succeeded"
+        assert validation.on_fail == "abort"
+        assert validation.condition.value == "visible"
+
 
 class TestResolveRefs:
     def test_no_refs_returns_data_unchanged(self, tmp_path):
