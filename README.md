@@ -1,12 +1,12 @@
 # UI Workflow Automation Framework
 
-A data-driven Selenium browser automation framework for Python 3.14. Define browser workflows entirely in JSON — no Python code changes required to add new test scenarios. The framework reads a workflow file, validates it, opens a browser, and executes a hierarchy of Tabs → Pages → Sections → Elements with full AJAX synchronisation support.
+A data-driven Playwright browser automation framework for Python 3.14. Define browser workflows entirely in JSON — no Python code changes required to add new test scenarios. The framework reads a workflow file, validates it, opens a browser, and executes a hierarchy of Tabs → Pages → Sections → Elements with full AJAX synchronisation support.
 
 ![Python](https://img.shields.io/badge/python-3.14.5-blue)
-![Selenium](https://img.shields.io/badge/selenium-%E2%89%A54.15-brightgreen)
+![Playwright](https://img.shields.io/badge/playwright-%E2%89%A51.40-brightgreen)
 ![Pydantic](https://img.shields.io/badge/pydantic-v2-orange)
 ![pytest](https://img.shields.io/badge/pytest-%E2%89%A57.4-blueviolet)
-![Tests](https://img.shields.io/badge/unit_tests-394_passing-success)
+![Tests](https://img.shields.io/badge/unit_tests-443_passing-success)
 ![Coverage](https://img.shields.io/badge/coverage-reports%2Fcoverage%2F-informational)
 
 ---
@@ -66,7 +66,7 @@ A data-driven Selenium browser automation framework for Python 3.14. Define brow
 | Feature | Description |
 |---|---|
 | **Multi-browser** | Chrome (default), Firefox, and Edge; headless or headed |
-| **AJAX-aware synchronisation** | Every wait is explicit — `WaitManager` wraps `WebDriverWait` with 19 condition types including jQuery idle, spinner/overlay removal, and attribute/text assertions |
+| **AJAX-aware synchronisation** | Every wait is explicit — `WaitManager` wraps Playwright's `expect()` web-first assertions with 19 condition types including jQuery idle, spinner/overlay removal, and attribute/text assertions |
 | **Conditional element skip** | Mark any element `skip_if_not_visible: true` to record it as SKIPPED rather than FAILED when absent from the DOM |
 | **JavaScript execution** | Run arbitrary browser JS as a first-class action type |
 
@@ -111,10 +111,10 @@ WorkflowEngine
 |---|---|---|
 | Domain models | `src/models/` | Pydantic types; validates JSON structure at parse time |
 | Data I/O | `src/data/` | File loading, `$ref` resolution, parameter expansion, semantic validation |
-| Driver | `src/driver/` | Browser creation and lifecycle (Chrome / Firefox / Edge) |
-| Locators | `src/locators/` | Translates `{ by, value }` JSON to `(selenium.By, str)` |
-| Waits | `src/waits/` | All explicit waits: `WaitManager`, custom `ExpectedCondition` implementations, `AjaxMonitor`, `PageReadinessChecker` |
-| UI | `src/ui/` | `BasePage` and `BaseComponent` — all Selenium interaction primitives |
+| Driver | `src/driver/` | Browser creation and lifecycle via Playwright (Chrome / Firefox / Edge); `ActivePage` proxy for window/tab focus |
+| Locators | `src/locators/` | Translates `{ by, value }` JSON to a Playwright `Locator`, resolved against a scope |
+| Waits | `src/waits/` | All explicit waits: `WaitManager` (wraps `expect()`), `expected_states` poll predicates, `AjaxMonitor`, `PageReadinessChecker` |
+| UI | `src/ui/` | `BasePage` and `BaseComponent` — all Playwright interaction primitives |
 | Actions | `src/actions/` | `ElementActions` (per-action dispatch), `ActionFactory` (lifecycle), `ValueResolver` (placeholder expansion) |
 | Workflow | `src/workflow/` | `WorkflowEngine` (traversal), `Navigator`, `ResultCollector`, `ExecutionContext` |
 | Utils | `src/utils/` | File helpers, string utilities, screenshot capture |
@@ -140,8 +140,7 @@ WorkflowEngine
 | Requirement | Version / Notes |
 |---|---|
 | Python | 3.14.5 |
-| Google Chrome | Latest stable — or provide `driver_path` / `browser_binary_path` for a specific version |
-| ChromeDriver | Auto-managed by `webdriver-manager`, or supply manually via `DRIVER_PATH` |
+| Google Chrome | Latest stable — or provide `browser_binary_path` for a specific version. Playwright manages its own browser binaries (`playwright install`); no separate driver binary is needed. |
 | Firefox | Optional — required only when `--browser firefox` |
 | Microsoft Edge | Optional — required only when `--browser edge` |
 | ffmpeg | Optional — required only when `record_video: true`; skipped silently when absent |
@@ -167,12 +166,15 @@ source .venv/bin/activate
 # 3. Install dependencies
 pip install -r requirements.txt
 
-# 4. Copy the example environment file and configure it
+# 4. Install the Playwright browser binaries (one-time, or after upgrading playwright)
+playwright install chromium firefox msedge
+# On Linux CI runners, install OS dependencies too:
+# playwright install --with-deps chromium firefox msedge
+
+# 5. Copy the example environment file and configure it
 cp .env.example .env
 # Edit .env to set BASE_URL and any overrides
 ```
-
-> **ChromeDriver note:** `webdriver-manager` automatically downloads the correct ChromeDriver binary for your installed Chrome version on first run. In locked-down environments, set `DRIVER_PATH` to the chromedriver binary path to bypass this.
 
 ### ffmpeg (optional — required for video recording only)
 
@@ -212,7 +214,6 @@ Place environment-specific settings in `configs/env.<name>.yaml`. The `--env` fl
 base_url: "http://localhost:3000"
 browser: chrome
 headless: false
-implicit_wait: 0
 page_load_timeout: 30
 explicit_wait_timeout: 10
 ajax_idle_timeout: 15
@@ -223,16 +224,13 @@ window_width: 1920
 window_height: 1080
 record_video: false       # set to true to capture .mp4 for smoke tests (requires ffmpeg, skipped in headless)
 videos_dir: reports/videos
-# driver_path:          # e.g. /usr/local/bin/chromedriver  (leave commented to use webdriver-manager)
-# browser_binary_path:  # e.g. /opt/google/chrome/chrome    (leave commented to use system default)
+# browser_binary_path:  # e.g. /opt/google/chrome/chrome    (leave commented to use the browser's default channel binary)
 # log_file_path:        # e.g. logs/workflow.log             (leave commented to disable file logging)
 ```
 
 Every top-level key in the YAML file is also accessible from workflow JSON via `${env:KEY}` — see [`${env:KEY}` config placeholders](#envkey-config-placeholders).
 
-`driver_path` points to the **WebDriver binary** (chromedriver, geckodriver, msedgedriver). When set, `webdriver-manager` is bypassed entirely.
-
-`browser_binary_path` points to the **browser executable** (useful for Chrome Canary, a pinned corporate build, or a CI-managed binary). When absent, Selenium uses the browser on `PATH`.
+`browser_binary_path` points to a specific **browser executable** (useful for Chrome Canary, a pinned corporate build, or a CI-managed binary), passed to Playwright as `executable_path`. When absent, Playwright launches its managed `channel` binary for `browser` (`chrome`, `firefox`, or Edge's `msedge` channel).
 
 ### Environment variables (.env or shell)
 
@@ -241,7 +239,7 @@ Every top-level key in the YAML file is also accessible from workflow JSON via `
 | `BASE_URL` | _(from YAML)_ | Override base URL for all navigation |
 | `BROWSER` | `chrome` | `chrome`, `firefox`, or `edge` |
 | `HEADLESS` | `false` | `true` to suppress the browser window |
-| `IMPLICIT_WAIT` | `0` | Keep at 0 — the framework uses explicit waits exclusively |
+| `IMPLICIT_WAIT` | `0` | **Deprecated, no effect.** Playwright always auto-waits per action; this is accepted for backward compatibility with existing config files and logs a warning if set to a non-zero value. |
 | `PAGE_LOAD_TIMEOUT` | `30` | Seconds before page load times out |
 | `EXPLICIT_WAIT_TIMEOUT` | `10` | Default explicit wait timeout in seconds |
 | `AJAX_IDLE_TIMEOUT` | `15` | Timeout for jQuery/AJAX idle checks |
@@ -250,8 +248,7 @@ Every top-level key in the YAML file is also accessible from workflow JSON via `
 | `RECORD_VIDEO` | `false` | `true` to enable ffmpeg screen recording for smoke tests |
 | `VIDEOS_DIR` | `reports/videos` | Output directory for failure videos |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
-| `DRIVER_PATH` | _(auto via webdriver-manager)_ | Absolute path to the WebDriver binary |
-| `BROWSER_BINARY_PATH` | _(system default)_ | Absolute path to the browser executable |
+| `BROWSER_BINARY_PATH` | _(channel default)_ | Absolute path to a specific browser executable (Playwright `executable_path`) |
 | `LOG_FILE_PATH` | _(disabled)_ | Path for the daily-rolling log file (e.g. `logs/workflow.log`). When set, a `TimedRotatingFileHandler` is added alongside stdout. Rotates at midnight, retains 30 days. Parent directory is auto-created. |
 
 ### Pytest CLI options
@@ -665,11 +662,11 @@ WorkflowLoader.load(path)
 
 | Action | Behaviour |
 |---|---|
-| `switch_to_new_window` | Opens a new browser window and switches WebDriver focus to it |
-| `switch_to_new_tab` | Opens a new browser tab and switches WebDriver focus to it |
-| `switch_to_latest_window` | Waits for any new window/tab handle to appear (e.g. opened by a link click), then switches to it |
+| `switch_to_new_window` | Opens a new tab in the same browser context and makes it the active page |
+| `switch_to_new_tab` | Same as `switch_to_new_window` — Playwright has one mechanism for both, so these two actions behave identically |
+| `switch_to_latest_window` | Waits for any new page/tab to appear (e.g. opened by a link click), then makes it the active page |
 
-All subsequent elements in the workflow execute inside the new window context.
+All subsequent elements in the workflow execute against the new page. Under the hood, every layer that interacts with the browser (`BasePage`, `WaitManager`, `Navigator`, ...) holds a shared `ActivePage` proxy rather than a raw Playwright `Page`; switching pages reassigns the proxy's `.current` attribute, which every holder observes immediately. This restores the "switch focus once, everything downstream follows" ergonomics Selenium's single shared `WebDriver` session gave for free — Playwright itself has no such shared session, just independent `Page` handles.
 
 ```json
 {
@@ -695,7 +692,7 @@ All subsequent elements in the workflow execute inside the new window context.
 
 ### Executing JavaScript in the browser
 
-Use `execute_js_script` to run arbitrary JavaScript. The script string is read from `element.value` and dispatched via `driver.execute_script()`. No DOM element is located or interacted with. The return value is silently discarded.
+Use `execute_js_script` to run arbitrary JavaScript. The script string is read from `element.value` and dispatched via Playwright's `page.evaluate()`, wrapped as `() => { <script> }` so multi-statement scripts and an explicit `return` both work as they did under Selenium's `execute_script()` (`page.evaluate()` itself treats a bare string as a single expression, not a function body). No DOM element is located or interacted with. The return value is silently discarded.
 
 ```json
 {
@@ -1208,21 +1205,8 @@ pytest tests/smoke/ \
   --workflow testdata/workflows/sample_workflow.json \
   --browser firefox --headless -v
 
-# Run with a locally installed ChromeDriver (bypasses webdriver-manager)
-DRIVER_PATH=/usr/local/bin/chromedriver \
-pytest tests/smoke/ \
-  --workflow testdata/workflows/sample_workflow.json \
-  --env dev -v
-
 # Run with a non-default Chrome binary (e.g. Chrome Canary or a pinned CI build)
 BROWSER_BINARY_PATH="/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary" \
-pytest tests/smoke/ \
-  --workflow testdata/workflows/sample_workflow.json \
-  --env dev --headless -v
-
-# Combine both — local driver AND specific browser binary
-DRIVER_PATH=/usr/local/bin/chromedriver \
-BROWSER_BINARY_PATH=/opt/chrome-stable/chrome \
 pytest tests/smoke/ \
   --workflow testdata/workflows/sample_workflow.json \
   --env dev --headless -v
@@ -1468,8 +1452,8 @@ ui-workflow-automation/
 │   ├── actions/                # Action dispatch — element_actions, action_factory, value_resolver
 │   ├── core/                   # Enums, exceptions, constants, logger, AppConfig
 │   ├── data/                   # JSON loader ($ref resolution, parameter expansion), validators, condition_evaluator
-│   ├── driver/                 # WebDriver factory and lifecycle (Chrome / Firefox / Edge)
-│   ├── locators/               # Locator resolver: JSON → Selenium By
+│   ├── driver/                 # Playwright browser factory, lifecycle, ActivePage proxy (Chrome / Firefox / Edge)
+│   ├── locators/               # Locator resolver: JSON → Playwright Locator
 │   ├── models/                 # Pydantic domain models (workflow_models, element_models)
 │   ├── ui/                     # BasePage, BaseComponent, DynamicPage, DynamicSection
 │   ├── utils/                  # File helpers, string utilities, screenshot manager, coverage_index

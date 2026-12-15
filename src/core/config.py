@@ -20,6 +20,9 @@ from src.core.constants import (
     VIDEO_DIR,
 )
 from src.actions.value_resolver import configure_env_resolver
+from src.core.logger import get_logger
+
+logger = get_logger("config")
 
 
 class AppConfig:
@@ -38,6 +41,13 @@ class AppConfig:
         self.browser: str = self._resolve("BROWSER", "browser", "chrome").lower()
         self.headless: bool = self._resolve_bool("HEADLESS", "headless", False)
         self.implicit_wait: int = int(self._resolve("IMPLICIT_WAIT", "implicit_wait", 0))
+        if self.implicit_wait:
+            logger.warning(
+                "implicit_wait=%s is set but has no effect under Playwright "
+                "(locators always auto-wait per action) — remove it from your "
+                "config.",
+                self.implicit_wait,
+            )
         self.page_load_timeout: int = int(
             self._resolve("PAGE_LOAD_TIMEOUT", "page_load_timeout", DEFAULT_PAGE_LOAD_TIMEOUT)
         )
@@ -60,7 +70,6 @@ class AppConfig:
         self.window_height: int = int(
             self._resolve("WINDOW_HEIGHT", "window_height", DEFAULT_WINDOW_HEIGHT)
         )
-        self.driver_path: Optional[str] = self._resolve_optional("DRIVER_PATH", "driver_path")
         self.browser_binary_path: Optional[str] = self._resolve_optional("BROWSER_BINARY_PATH", "browser_binary_path")
         self.log_file_path: Optional[str] = self._resolve_optional("LOG_FILE_PATH", "log_file_path")
 

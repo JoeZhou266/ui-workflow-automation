@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from selenium.webdriver.remote.webdriver import WebDriver
+from playwright.sync_api import Page
 
 from src.core.logger import get_logger
 from src.models.workflow_models import LoadCriteria, PageDefinition
@@ -21,7 +21,7 @@ class DynamicPage(BasePage):
 
     def __init__(
         self,
-        driver: WebDriver,
+        driver: Page,
         wait_manager: WaitManager,
         page_def: PageDefinition,
         screenshot_manager: Optional[ScreenshotManager] = None,

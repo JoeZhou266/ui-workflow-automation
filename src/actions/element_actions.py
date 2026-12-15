@@ -16,7 +16,7 @@ class ElementActions:
     """Executes individual element interactions via :class:`BasePage` helpers.
 
     This is the generic action engine — it dispatches based on
-    ``element.action`` and ``element.type``, delegating all Selenium calls
+    ``element.action`` and ``element.type``, delegating all Playwright calls
     to the :class:`BasePage` interaction layer.
     """
 
@@ -135,9 +135,9 @@ class ElementActions:
             raise ElementActionError(
                 "No file path provided for upload", element_name=element.name
             )
-        # For file inputs, send_keys with the file path directly (no click needed)
+        # For file inputs, set_input_files directly (no click needed)
         el = self._page.wait_for_present(element.locator)
-        el.send_keys(str(value))
+        el.set_input_files(str(value))
 
     def _run_assertions(self, element: ElementDefinition) -> None:
         if not element.assertions:

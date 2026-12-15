@@ -1,4 +1,4 @@
-"""Unit tests for ElementActions and ActionFactory using mocked Selenium."""
+"""Unit tests for ElementActions and ActionFactory using a mocked Page."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch, call
@@ -127,7 +127,7 @@ class TestElementActions:
         mock_el = MagicMock()
         mock_page.wait_for_present.return_value = mock_el
         executor.execute(el, value="/path/to/file.pdf")
-        mock_el.send_keys.assert_called_once_with("/path/to/file.pdf")
+        mock_el.set_input_files.assert_called_once_with("/path/to/file.pdf")
 
     def test_upload_without_value_raises(self, executor):
         from src.core.exceptions import ElementActionError
@@ -140,25 +140,15 @@ class TestElementActions:
         executor.execute(el)
         mock_page.select_radio.assert_called_once_with(el.locator, el.name, "")
 
-    def test_select_radio_already_selected(self):
-        """BasePage.select_radio must not click an already-selected radio."""
+    def test_select_radio_calls_check(self):
+        """BasePage.select_radio must call Locator.check() — idempotent in Playwright."""
         from src.ui.base_page import BasePage
 
-        # Case 1: already selected -> no click
-        already_selected_el = MagicMock()
-        already_selected_el.is_selected.return_value = True
+        el = MagicMock()
         page = MagicMock(spec=BasePage)
-        page.wait_for_visible.return_value = already_selected_el
+        page.wait_for_visible.return_value = el
         BasePage.select_radio(page, _make_locator(), "radio-1")
-        already_selected_el.click.assert_not_called()
-
-        # Case 2: not selected -> exactly one click
-        not_selected_el = MagicMock()
-        not_selected_el.is_selected.return_value = False
-        page2 = MagicMock(spec=BasePage)
-        page2.wait_for_visible.return_value = not_selected_el
-        BasePage.select_radio(page2, _make_locator(), "radio-2")
-        not_selected_el.click.assert_called_once()
+        el.check.assert_called_once()
 
     def test_check_dispatch_passes_value(self, executor, mock_page):
         """CHECK branch must forward the resolved value to page.check() as third arg."""
@@ -178,10 +168,8 @@ class TestElementActions:
         mock_page.check.assert_called_once_with(el.locator, el.name, "")
 
     def test_check_with_name_locator_and_value_builds_css_selector(self):
-        """BasePage.check() builds CSS selector when value+name present.
-
-        Case 1 (idempotency): element already checked → no click.
-        Case 2 (must click): element not yet checked → exactly one click.
+        """BasePage.check() builds a CSS selector when value+name are present,
+        then calls Locator.check() — idempotent in Playwright, no manual guard needed.
         """
         from src.ui.base_page import BasePage
         from src.models.workflow_models import LocatorDefinition
@@ -192,33 +180,20 @@ class TestElementActions:
             value='input[type="checkbox"][name="hobby"][value="sports"]',
         )
 
-        # Case 1: already checked -> no click
-        already_checked_el = MagicMock()
-        already_checked_el.is_selected.return_value = True
-
-        page = MagicMock(spec=BasePage)
-        page.wait_for_visible.return_value = already_checked_el
+        el = MagicMock()
+        # A real (non-fully-mocked) instance so _resolve_checkbox_like_target —
+        # pure CSS-string logic — actually runs; only wait_for_visible is stubbed.
+        page = BasePage.__new__(BasePage)
+        page.wait_for_visible = MagicMock(return_value=el)
 
         BasePage.check(page, name_locator, "checkbox-1", "sports")
 
         page.wait_for_visible.assert_called_once_with(expected_css_locator)
-        already_checked_el.click.assert_not_called()
-
-        # Case 2: not yet checked -> exactly one click
-        not_yet_checked_el = MagicMock()
-        not_yet_checked_el.is_selected.return_value = False
-        page2 = MagicMock(spec=BasePage)
-        page2.wait_for_visible.return_value = not_yet_checked_el
-
-        BasePage.check(page2, name_locator, "checkbox-1", "sports")
-
-        not_yet_checked_el.click.assert_called_once()
+        el.check.assert_called_once()
 
     def test_uncheck_with_name_locator_and_value_builds_css_selector(self):
-        """BasePage.uncheck() builds CSS selector when value+name present.
-
-        Case 1 (idempotency): element already unchecked → no click.
-        Case 2 (must click): element currently checked → exactly one click.
+        """BasePage.uncheck() builds a CSS selector when value+name are present,
+        then calls Locator.uncheck() — idempotent in Playwright, no manual guard needed.
         """
         from src.ui.base_page import BasePage
         from src.models.workflow_models import LocatorDefinition
@@ -229,27 +204,14 @@ class TestElementActions:
             value='input[type="checkbox"][name="hobby"][value="sports"]',
         )
 
-        # Case 1: already unchecked -> no click
-        already_unchecked_el = MagicMock()
-        already_unchecked_el.is_selected.return_value = False
-
-        page = MagicMock(spec=BasePage)
-        page.wait_for_visible.return_value = already_unchecked_el
+        el = MagicMock()
+        page = BasePage.__new__(BasePage)
+        page.wait_for_visible = MagicMock(return_value=el)
 
         BasePage.uncheck(page, name_locator, "checkbox-1", "sports")
 
         page.wait_for_visible.assert_called_once_with(expected_css_locator)
-        already_unchecked_el.click.assert_not_called()
-
-        # Case 2: currently checked -> exactly one click
-        currently_checked_el = MagicMock()
-        currently_checked_el.is_selected.return_value = True
-        page2 = MagicMock(spec=BasePage)
-        page2.wait_for_visible.return_value = currently_checked_el
-
-        BasePage.uncheck(page2, name_locator, "checkbox-1", "sports")
-
-        currently_checked_el.click.assert_called_once()
+        el.uncheck.assert_called_once()
 
     def test_number_input_action(self, executor, mock_page):
         el = _make_element(

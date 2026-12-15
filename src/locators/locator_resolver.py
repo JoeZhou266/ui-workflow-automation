@@ -1,49 +1,55 @@
 from __future__ import annotations
 
-from typing import Tuple
+from typing import Union
 
-from selenium.webdriver.common.by import By
+from playwright.sync_api import Locator, Page
 
 from src.core.exceptions import LocatorResolutionError
 from src.models.workflow_models import LocatorDefinition
 
-# Maps JSON 'by' strings to Selenium By constants
-_BY_MAP: dict[str, str] = {
-    "id": By.ID,
-    "name": By.NAME,
-    "class_name": By.CLASS_NAME,
-    "css_selector": By.CSS_SELECTOR,
-    "xpath": By.XPATH,
-    "link_text": By.LINK_TEXT,
-    "partial_link_text": By.PARTIAL_LINK_TEXT,
-    "tag_name": By.TAG_NAME,
+Scope = Union[Page, Locator]
+
+# Maps JSON 'by' strings to a function building a Playwright Locator from a scope
+_RESOLVERS = {
+    "id": lambda scope, value: scope.locator(f'[id="{value}"]'),
+    "name": lambda scope, value: scope.locator(f'[name="{value}"]'),
+    "class_name": lambda scope, value: scope.locator(f".{value}"),
+    "css_selector": lambda scope, value: scope.locator(value),
+    "xpath": lambda scope, value: scope.locator(f"xpath={value}"),
+    "link_text": lambda scope, value: scope.get_by_role("link", name=value, exact=True),
+    "partial_link_text": lambda scope, value: scope.get_by_role("link", name=value, exact=False),
+    "tag_name": lambda scope, value: scope.locator(value),
 }
 
 
 class LocatorResolver:
-    """Translates :class:`LocatorDefinition` objects into Selenium ``(By, value)`` tuples."""
+    """Translates :class:`LocatorDefinition` objects into Playwright ``Locator`` objects."""
 
     @staticmethod
-    def resolve(locator: LocatorDefinition, element_name: str = "") -> Tuple[str, str]:
-        """Convert a :class:`LocatorDefinition` to a ``(By, selector)`` tuple.
+    def resolve(locator: LocatorDefinition, scope: Scope, element_name: str = "") -> Locator:
+        """Build a :class:`playwright.sync_api.Locator` from a :class:`LocatorDefinition`.
 
         Args:
             locator: The locator definition from JSON.
+            scope: The ``Page`` (or ``ActivePage`` proxy, or parent ``Locator``
+                   for root-scoped components) the locator is resolved
+                   relative to.
             element_name: Optional name of the element for error context.
 
         Returns:
-            A ``(selenium.webdriver.common.by.By, selector_string)`` tuple.
+            A lazy ``Locator`` — resolving it does not query the DOM; every
+            action/assertion performed on it re-queries automatically.
 
         Raises:
             LocatorResolutionError: If the ``by`` value is not recognised.
         """
         by_key = locator.by.lower().strip()
-        selenium_by = _BY_MAP.get(by_key)
-        if selenium_by is None:
+        build = _RESOLVERS.get(by_key)
+        if build is None:
             raise LocatorResolutionError(by=locator.by, element_name=element_name)
-        return selenium_by, locator.value
+        return build(scope, locator.value)
 
     @staticmethod
     def supported_strategies() -> list[str]:
         """Return the list of supported locator strategy names."""
-        return list(_BY_MAP.keys())
+        return list(_RESOLVERS.keys())

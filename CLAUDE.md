@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project goal
 
-Data-driven Selenium workflow automation framework in **Python 3.14.5**. Reads workflow definitions from JSON files and executes browser interactions across a hierarchy of: Workflow → Tabs → Pages → Sections → Elements.
+Data-driven Playwright workflow automation framework in **Python 3.14.5**. Reads workflow definitions from JSON files and executes browser interactions across a hierarchy of: Workflow → Tabs → Pages → Sections → Elements.
 
 ## Commands
 
@@ -37,7 +37,7 @@ pytest --env qa
 ## Stack
 
 - **Python 3.14.5** — `from __future__ import annotations` retained in source files (harmless on 3.14)
-- **selenium** — browser automation
+- **playwright** (sync API) — browser automation; manages its own browser binaries via `playwright install`
 - **pytest** — test runner with fixtures for driver lifecycle
 - **pydantic v1 or v2** — JSON schema validation (check installed version before using v2 syntax)
 - **PyYAML** — environment config files
@@ -53,9 +53,9 @@ The framework uses a hybrid model: Page Objects for page navigation/readiness, S
 |---|---|---|
 | Models | `src/models/` | Pydantic types for workflow JSON (`WorkflowDefinition`, `TabDefinition`, `PageDefinition`, `SectionDefinition`, `ElementDefinition`) |
 | Data | `src/data/` | JSON loading and validation |
-| Driver | `src/driver/` | Chrome/Edge/Firefox factory, headless/headed, teardown |
-| Locators | `src/locators/` | Maps JSON `by` strings → Selenium `By` values |
-| UI base | `src/ui/` | `BasePage` and `BaseComponent` with all Selenium interaction methods |
+| Driver | `src/driver/` | Chrome/Edge/Firefox launch via Playwright, headless/headed, teardown; `ActivePage` proxy for window/tab focus switching |
+| Locators | `src/locators/` | Maps JSON `by` strings → Playwright `Locator` objects, resolved against a `scope` (page or parent locator) |
+| UI base | `src/ui/` | `BasePage` and `BaseComponent` with all Playwright interaction methods |
 | Actions | `src/actions/` | Dispatches element actions based on `element.type` + `element.action` |
 | Waits | `src/waits/` | Centralized wait layer (see below) |
 | Workflow | `src/workflow/` | Orchestrates hierarchy traversal, result collection, screenshots |
@@ -65,9 +65,9 @@ The framework uses a hybrid model: Page Objects for page navigation/readiness, S
 
 This is critical — the application under test is AJAX-heavy. All waits go through this layer:
 
-- `wait_manager.py` — single entry point wrapping `WebDriverWait`, logs what it waits for, raises typed timeout errors
-- `expected_states.py` — custom `ExpectedCondition` implementations (text_equals, options_count_greater_than, spinner_gone, overlay_gone, etc.)
-- `ajax_monitor.py` — JS-based readiness checks (`document.readyState`, jQuery idle if present); must fail gracefully if globals absent
+- `wait_manager.py` — single entry point wrapping Playwright's `expect()` web-first assertions and `Locator.wait_for()`, logs what it waits for, raises typed timeout errors
+- `expected_states.py` — `poll_until()` bounded-poll helper plus predicates for the conditions `expect()` doesn't cover natively (`count_greater_than`, `options_count_greater_than`, new-page-appeared for window/tab switching)
+- `ajax_monitor.py` — JS-based readiness checks via `page.evaluate()` (`document.readyState`, jQuery idle if present); must fail gracefully if globals absent
 - `page_readiness.py` — combines document ready + load_criteria + spinner/overlay absence
 
 Never use `time.sleep()` as a synchronization strategy. Any fallback sleep must be isolated in one helper, configurable, logged at WARNING, and commented with the reason.
@@ -95,7 +95,7 @@ On any failure: capture screenshot + page HTML, record phase (page_load / pre_wa
 
 **LoadCriteria** includes: `locator`, `condition`, `timeout`, `require_document_ready`, `require_ajax_idle`, `spinner_locator`, `overlay_locator`
 
-**WaitConditionType** values: `visible`, `clickable`, `present`, `invisible`, `selected`, `url_contains`, `text_equals`, `text_contains`, `value_equals`, `attribute_contains`, `attribute_equals`, `count_greater_than`, `options_count_greater_than`, `document_ready`, `ajax_idle`, `spinner_gone`, `overlay_gone`, `enabled`
+**WaitConditionType** values: `visible`, `clickable`, `present`, `invisible`, `selected`, `url_contains`, `text_equals`, `text_contains`, `value_equals`, `attribute_contains`, `attribute_equals`, `count_greater_than`, `options_count_greater_than`, `document_ready`, `ajax_idle`, `spinner_gone`, `overlay_gone`, `enabled`, `wait_seconds`
 
 ### Locator `by` values supported
 
@@ -104,10 +104,11 @@ On any failure: capture screenshot + page HTML, record phase (page_load / pre_wa
 ## Key constraints
 
 - Prefer `id`, `name`, `data-*`, or stable CSS selectors over XPath
-- Re-locate elements rather than caching `WebElement` references across AJAX re-renders; handle `StaleElementReferenceException` in wait/action helpers
-- `safe_click()`: wait visible → scroll into view → wait clickable → click → optional post_wait
-- `clear_and_type()`: wait visible+enabled → clear → type → optional blur/tab for change events
-- Implicit wait must stay at 0; use explicit waits exclusively
+- Re-resolve `Locator`s rather than caching them across AJAX re-renders or window/tab switches — Playwright re-queries the DOM on every action, so there is no stale-element handling to write
+- `safe_click()`: scroll into view → click (Playwright's `click()` already waits for visible/stable/enabled/unobscured internally — no manual retry needed)
+- `clear_and_type()`: `fill()` (clears + dispatches input/change events) → optional `press("Tab")` for blur-triggered change events
+- `implicit_wait` config is accepted but inert (logs a warning if non-zero) — Playwright always auto-waits per action; use explicit waits exclusively
+- Window/tab focus: every layer holding "the driver" actually holds an `ActivePage` proxy (`src/driver/active_page.py`) whose `.current` attribute is the live Playwright `Page`; switching focus reassigns `.current`, which every holder observes immediately since they share the same proxy instance
 - Environment config (base URLs, credentials) must come from `configs/env.*.yaml` or `.env`, never hardcoded
 
 ## Test organization

@@ -1,28 +1,18 @@
 from __future__ import annotations
 
-import time
-from typing import Any, Callable, List, Optional, Tuple, TypeVar
+from typing import Any, List, Optional
 
-from selenium.common.exceptions import (
-    ElementClickInterceptedException,
-    StaleElementReferenceException,
-)
-from selenium.webdriver.common.action_chains import ActionChains
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.remote.webdriver import WebDriver
-from selenium.webdriver.remote.webelement import WebElement
-from selenium.webdriver.support.select import Select
+from playwright.sync_api import Locator, Page
 
-from src.core.constants import DEFAULT_STALE_RETRY_COUNT
 from src.core.exceptions import ElementActionError
 from src.core.logger import get_logger
 from src.models.workflow_models import LocatorDefinition, LoadCriteria
 from src.locators.locator_resolver import LocatorResolver
 from src.utils.screenshots import ScreenshotManager
+from src.waits import expected_states as es
 from src.waits.page_readiness import PageReadinessChecker
 from src.waits.wait_manager import WaitManager
 
-T = TypeVar("T")
 logger = get_logger("base_page")
 
 
@@ -31,17 +21,40 @@ def _css_escape_attr(value: str) -> str:
     return value.replace('"', '\\"')
 
 
-class BasePage:
-    """Provides all core Selenium interaction primitives.
+def _resolve_checkbox_like_target(
+    locator: LocatorDefinition, input_type: str, value: str
+) -> LocatorDefinition:
+    """Build a name+value CSS-selector locator for checkboxes/radios, if applicable.
 
-    All element interaction logic is centralised here.  Subclasses and the
-    action engine delegate to these methods rather than calling the WebDriver
-    directly.
+    When ``value`` is set and ``locator.by == "name"``, builds
+    ``input[type="<input_type>"][name="..."][value="..."]``. Otherwise
+    returns ``locator`` unchanged. A module-level function (not a method) so
+    it still runs as real code when called through a ``MagicMock(spec=BasePage)``
+    in tests that exercise ``check``/``uncheck``/``select_radio`` directly.
+    """
+    if value and locator.by == "name":
+        css = (
+            f'input[type="{input_type}"]'
+            f'[name="{_css_escape_attr(locator.value)}"]'
+            f'[value="{_css_escape_attr(value)}"]'
+        )
+        return LocatorDefinition(by="css_selector", value=css)
+    return locator
+
+
+class BasePage:
+    """Provides all core Playwright interaction primitives.
+
+    All element interaction logic is centralised here. Subclasses and the
+    action engine delegate to these methods rather than calling the Page
+    directly. Every method resolves a fresh :class:`Locator` from
+    ``self._scope`` each time — Playwright re-queries the DOM on every
+    action, so there is no stale-element handling to do.
     """
 
     def __init__(
         self,
-        driver: WebDriver,
+        driver: Page,
         wait_manager: WaitManager,
         screenshot_manager: Optional[ScreenshotManager] = None,
     ) -> None:
@@ -50,19 +63,25 @@ class BasePage:
         self._screenshots = screenshot_manager or ScreenshotManager()
         self._readiness = PageReadinessChecker(driver, wait_manager)
 
+    @property
+    def _scope(self):
+        """The ``Page``/``ActivePage`` (or root ``Locator``, in
+        :class:`BaseComponent`) that locators are resolved relative to."""
+        return self._driver
+
     # ------------------------------------------------------------------
     # Finding elements
     # ------------------------------------------------------------------
 
-    def find(self, locator: LocatorDefinition, name: str = "") -> WebElement:
-        """Find a single element. Waits for presence before returning."""
-        loc = LocatorResolver.resolve(locator, name)
-        return self._wm.wait_present(loc)  # type: ignore[return-value]
+    def find(self, locator: LocatorDefinition, name: str = "") -> Locator:
+        """Resolve a locator and wait for it to be attached to the DOM."""
+        loc = LocatorResolver.resolve(locator, self._scope, name)
+        return self._wm.wait_present(loc)
 
-    def find_all(self, locator: LocatorDefinition) -> List[WebElement]:
-        """Find all matching elements without waiting."""
-        loc = LocatorResolver.resolve(locator)
-        return self._driver.find_elements(*loc)
+    def find_all(self, locator: LocatorDefinition) -> List[Locator]:
+        """Resolve all elements currently matching ``locator``, without waiting."""
+        loc = LocatorResolver.resolve(locator, self._scope)
+        return loc.all()
 
     # ------------------------------------------------------------------
     # Visibility / state
@@ -71,20 +90,19 @@ class BasePage:
     def is_visible(self, locator: LocatorDefinition) -> bool:
         """Return ``True`` if the element is present and visible, without waiting."""
         try:
-            loc = LocatorResolver.resolve(locator)
-            el = self._driver.find_element(*loc)
-            return el.is_displayed()
+            loc = LocatorResolver.resolve(locator, self._scope)
+            return loc.is_visible()
         except Exception:
             return False
 
     def get_text(self, locator: LocatorDefinition, name: str = "") -> str:
         """Return stripped text content of an element."""
-        el = self.find(locator, name)
-        return el.text.strip()
+        loc = self.find(locator, name)
+        return loc.inner_text().strip()
 
     def get_attribute(self, locator: LocatorDefinition, attr: str, name: str = "") -> Optional[str]:
-        el = self.find(locator, name)
-        return el.get_attribute(attr)
+        loc = self.find(locator, name)
+        return loc.get_attribute(attr)
 
     # ------------------------------------------------------------------
     # Waits (delegating to WaitManager)
@@ -92,21 +110,21 @@ class BasePage:
 
     def wait_for_visible(
         self, locator: LocatorDefinition, timeout: Optional[int] = None
-    ) -> WebElement:
-        loc = LocatorResolver.resolve(locator)
-        return self._wm.wait_visible(loc, timeout=timeout)  # type: ignore[return-value]
+    ) -> Locator:
+        loc = LocatorResolver.resolve(locator, self._scope)
+        return self._wm.wait_visible(loc, timeout=timeout)
 
     def wait_for_clickable(
         self, locator: LocatorDefinition, timeout: Optional[int] = None
-    ) -> WebElement:
-        loc = LocatorResolver.resolve(locator)
-        return self._wm.wait_clickable(loc, timeout=timeout)  # type: ignore[return-value]
+    ) -> Locator:
+        loc = LocatorResolver.resolve(locator, self._scope)
+        return self._wm.wait_clickable(loc, timeout=timeout)
 
     def wait_for_present(
         self, locator: LocatorDefinition, timeout: Optional[int] = None
-    ) -> WebElement:
-        loc = LocatorResolver.resolve(locator)
-        return self._wm.wait_present(loc, timeout=timeout)  # type: ignore[return-value]
+    ) -> Locator:
+        loc = LocatorResolver.resolve(locator, self._scope)
+        return self._wm.wait_present(loc, timeout=timeout)
 
     def wait_for_document_ready(self) -> None:
         self._wm.wait_document_ready()
@@ -123,10 +141,9 @@ class BasePage:
         self._readiness.wait_for_page_ready(load_criteria, page_name, tab_name)
 
     def wait_for_spinner_gone(self, locator: LocatorDefinition) -> None:
-        loc = LocatorResolver.resolve(locator)
-        from src.waits.expected_states import element_gone
+        loc = LocatorResolver.resolve(locator, self._scope)
         try:
-            self._wm.wait_for(element_gone(loc), "spinner gone")
+            self._wm.wait_hidden(loc)
         except Exception:
             pass  # best-effort
 
@@ -136,35 +153,20 @@ class BasePage:
     def wait_for_text(
         self, locator: LocatorDefinition, expected_text: str, timeout: Optional[int] = None
     ) -> None:
-        loc = LocatorResolver.resolve(locator)
-        from src.waits.expected_states import element_text_contains
-        self._wm.wait_for(
-            element_text_contains(loc, expected_text),
-            f"text contains '{expected_text}'",
-            timeout=timeout,
-        )
+        loc = LocatorResolver.resolve(locator, self._scope)
+        self._wm.wait_text_contains(loc, expected_text, timeout=timeout)
 
     def wait_for_count(
         self, locator: LocatorDefinition, minimum_count: int, timeout: Optional[int] = None
     ) -> None:
-        loc = LocatorResolver.resolve(locator)
-        from src.waits.expected_states import element_count_greater_than
-        self._wm.wait_for(
-            element_count_greater_than(loc, minimum_count - 1),
-            f"count >= {minimum_count}",
-            timeout=timeout,
-        )
+        loc = LocatorResolver.resolve(locator, self._scope)
+        self._wm.wait_count_greater_than(loc, minimum_count - 1, timeout=timeout)
 
     def wait_for_options_count(
         self, locator: LocatorDefinition, minimum_count: int, timeout: Optional[int] = None
     ) -> None:
-        loc = LocatorResolver.resolve(locator)
-        from src.waits.expected_states import options_count_greater_than
-        self._wm.wait_for(
-            options_count_greater_than(loc, minimum_count - 1),
-            f"options count >= {minimum_count}",
-            timeout=timeout,
-        )
+        loc = LocatorResolver.resolve(locator, self._scope)
+        self._wm.wait_options_count_greater_than(loc, minimum_count - 1, timeout=timeout)
 
     def wait_for_attribute(
         self,
@@ -173,41 +175,34 @@ class BasePage:
         value: str,
         timeout: Optional[int] = None,
     ) -> None:
-        loc = LocatorResolver.resolve(locator)
-        from src.waits.expected_states import element_attribute_equals
-        self._wm.wait_for(
-            element_attribute_equals(loc, name, value),
-            f"attribute '{name}' == '{value}'",
-            timeout=timeout,
-        )
+        loc = LocatorResolver.resolve(locator, self._scope)
+        self._wm.wait_attribute_equals(loc, name, value, timeout=timeout)
 
     # ------------------------------------------------------------------
     # Interactions
     # ------------------------------------------------------------------
 
     def click(self, locator: LocatorDefinition, name: str = "") -> None:
-        """Wait for element visible then click it."""
-        el = self.wait_for_visible(locator)
-        el.click()
+        """Click the element. Playwright auto-waits for actionability first."""
+        loc = LocatorResolver.resolve(locator, self._scope, name)
+        loc.click()
 
     def safe_click(self, locator: LocatorDefinition, name: str = "") -> None:
-        """Scroll into view, wait for clickable, click, retry once on intercept."""
-        el = self.wait_for_visible(locator)
-        self.scroll_into_view(el)
-        el = self.wait_for_clickable(locator)
-        try:
-            el.click()
-        except ElementClickInterceptedException:
-            logger.debug("Click intercepted for '%s' — retrying after short pause", name)
-            # Brief pause to allow overlay to clear, then re-locate and retry
-            time.sleep(0.5)  # narrowly scoped fallback: overlay may still be animating
-            el = self.wait_for_clickable(locator)
-            el.click()
+        """Scroll into view, then click.
+
+        Playwright's ``click()`` already retries internally until the
+        element is visible, stable, enabled, and actually receiving the
+        click (i.e. not obscured by an overlay) — no manual
+        intercepted-click retry/sleep is needed.
+        """
+        loc = LocatorResolver.resolve(locator, self._scope, name)
+        loc.scroll_into_view_if_needed()
+        loc.click()
 
     def type_text(self, locator: LocatorDefinition, text: str, name: str = "") -> None:
-        """Find the element and send keys without clearing first."""
-        el = self.wait_for_visible(locator)
-        el.send_keys(text)
+        """Find the element and type text key-by-key, without clearing first."""
+        loc = LocatorResolver.resolve(locator, self._scope, name)
+        loc.press_sequentially(text)
 
     def clear_and_type(
         self,
@@ -216,23 +211,20 @@ class BasePage:
         name: str = "",
         trigger_change_event: bool = False,
     ) -> None:
-        """Wait for element, clear safely, type text, optionally trigger change.
+        """Fill the element with ``text``, optionally trigger a change event.
 
         Args:
             locator: Element locator.
             text: Text to type.
             name: Element name for logging.
-            trigger_change_event: If ``True``, sends Tab key after typing to
+            trigger_change_event: If ``True``, presses Tab after filling to
                                   trigger ``change`` events in AJAX-heavy apps.
         """
-        el = self.wait_for_visible(locator)
-        # Clear via triple-click select-all then delete (more reliable than .clear())
-        el.click()
-        el.send_keys(Keys.CONTROL + "a")
-        el.send_keys(Keys.DELETE)
-        el.send_keys(text)
+        loc = LocatorResolver.resolve(locator, self._scope, name)
+        # fill() already clears the field and dispatches input/change events
+        loc.fill(text)
         if trigger_change_event:
-            el.send_keys(Keys.TAB)
+            loc.press("Tab")
 
     def select_dropdown(
         self,
@@ -246,45 +238,48 @@ class BasePage:
         Args:
             locator: Select element locator.
             by: One of ``'text'``, ``'value'``, or ``'index'``.
-            value: The option text, value, or index string.
+            value: The option text, value, or index string. For ``by="index"``,
+                   the sentinel ``"first_valid"`` selects the first option in
+                   DOM order whose ``value`` attribute is non-empty.
             name: Element name for logging.
         """
-        el = self.wait_for_visible(locator)
-        sel = Select(el)
+        loc = LocatorResolver.resolve(locator, self._scope, name)
         if by == "text":
-            sel.select_by_visible_text(value)
+            loc.select_option(label=value)
         elif by == "value":
-            sel.select_by_value(value)
+            loc.select_option(value=value)
         elif by == "index":
             if value.strip().lower() == "first_valid":
-                self._select_first_valid_option(sel, name)
+                self._select_first_valid_option(loc, name)
             else:
-                sel.select_by_index(int(value))
+                loc.select_option(index=int(value))
         else:
             raise ElementActionError(f"Unknown select_by '{by}'", element_name=name)
 
-    def _select_first_valid_option(self, sel: Select, name: str) -> None:
-        """Select the first <option> whose value attribute is non-empty after stripping.
+    def _select_first_valid_option(self, select_locator: Locator, name: str) -> None:
+        """Select the first ``<option>`` whose ``value`` attribute is non-empty.
 
-        "Non-empty" means the value attribute exists and is not blank/whitespace-only
-        (D-03, D-04). Options are scanned in DOM order (the order returned by
-        Select.options). Disabled state and visible text are NOT considered (D-05).
+        "Non-empty" means the value attribute exists and is not blank/
+        whitespace-only. Options are scanned in DOM order. Disabled state and
+        visible text are not considered.
 
         Args:
-            sel: A Selenium Select wrapping the visible <select> element.
+            select_locator: Locator for the ``<select>`` element.
             name: Element name for error reporting.
 
         Raises:
-            ElementActionError: If no option has a non-empty value attribute (D-06).
+            ElementActionError: If no option has a non-empty value attribute.
         """
-        for opt in sel.options:
-            raw = opt.get_attribute("value")
+        options = select_locator.locator("option")
+        count = options.count()
+        for i in range(count):
+            raw = options.nth(i).get_attribute("value")
             if raw is not None and raw.strip():
                 logger.debug(
                     "select first_valid: found option with value='%s' for '%s'",
                     raw.strip(), name,
                 )
-                opt.click()
+                select_locator.select_option(value=raw)
                 return
         raise ElementActionError(
             "No option with a non-empty value attribute found",
@@ -292,152 +287,114 @@ class BasePage:
         )
 
     def check(self, locator: LocatorDefinition, name: str = "", value: str = "") -> None:
-        """Check a checkbox if not already checked.
+        """Check a checkbox.
 
-        When ``value`` is set and ``locator.by == "name"``, locates the checkbox
-        via ``input[type="checkbox"][name="..."][value="..."]`` CSS selector.
-        Otherwise uses ``locator`` directly.
+        When ``value`` is set and ``locator.by == "name"``, locates the
+        checkbox via ``input[type="checkbox"][name="..."][value="..."]`` CSS
+        selector. Otherwise uses ``locator`` directly. Playwright's
+        ``check()`` is already idempotent — a no-op if already checked.
         """
-        if value and locator.by == "name":
-            css = (
-                f'input[type="checkbox"]'
-                f'[name="{_css_escape_attr(locator.value)}"]'
-                f'[value="{_css_escape_attr(value)}"]'
-            )
-            target: LocatorDefinition = LocatorDefinition(by="css_selector", value=css)
-        else:
-            target = locator
-        el = self.wait_for_visible(target)
-        if not el.is_selected():
-            el.click()
+        target = _resolve_checkbox_like_target(locator, "checkbox", value)
+        loc = self.wait_for_visible(target)
+        loc.check()
 
     def uncheck(self, locator: LocatorDefinition, name: str = "", value: str = "") -> None:
-        """Uncheck a checkbox if currently checked.
+        """Uncheck a checkbox.
 
-        When ``value`` is set and ``locator.by == "name"``, locates the checkbox
-        via ``input[type="checkbox"][name="..."][value="..."]`` CSS selector.
-        Otherwise uses ``locator`` directly.
+        Same name+value CSS-selector resolution as :meth:`check`.
+        Playwright's ``uncheck()`` is idempotent — a no-op if already unchecked.
         """
-        if value and locator.by == "name":
-            css = (
-                f'input[type="checkbox"]'
-                f'[name="{_css_escape_attr(locator.value)}"]'
-                f'[value="{_css_escape_attr(value)}"]'
-            )
-            target: LocatorDefinition = LocatorDefinition(by="css_selector", value=css)
-        else:
-            target = locator
-        el = self.wait_for_visible(target)
-        if el.is_selected():
-            el.click()
+        target = _resolve_checkbox_like_target(locator, "checkbox", value)
+        loc = self.wait_for_visible(target)
+        loc.uncheck()
 
     def select_radio(
         self, locator: LocatorDefinition, name: str = "", value: str = ""
     ) -> None:
         """Select a radio button.
 
-        When ``value`` is set and ``locator.by == "name"``, locates the radio
-        element via ``input[type="radio"][name="..."][value="..."]`` CSS selector.
-        Otherwise uses ``locator`` directly.
+        Same name+value CSS-selector resolution as :meth:`check`. Radio
+        inputs use Playwright's ``check()`` (idempotent — a no-op if already
+        selected).
         """
-        if value and locator.by == "name":
-            css = (
-                f'input[type="radio"]'
-                f'[name="{_css_escape_attr(locator.value)}"]'
-                f'[value="{_css_escape_attr(value)}"]'
-            )
-            target: LocatorDefinition = LocatorDefinition(by="css_selector", value=css)
-        else:
-            target = locator
-        el = self.wait_for_visible(target)
-        if not el.is_selected():
-            el.click()
+        target = _resolve_checkbox_like_target(locator, "radio", value)
+        loc = self.wait_for_visible(target)
+        loc.check()
 
     def open_new_window(self, type_hint: str = "window") -> None:
-        """Open a new browser window or tab and switch focus to it.
+        """Open a new tab and switch focus to it.
 
         Args:
-            type_hint: 'window' for a new OS window, 'tab' for a new tab.
-                       Passed directly to driver.switch_to.new_window().
+            type_hint: Accepted for JSON/API compatibility with the Selenium
+                       era (``'window'`` vs ``'tab'``); Playwright has only one
+                       mechanism for both — a new ``Page`` in the same
+                       ``BrowserContext`` — so both hints behave identically.
         """
-        self._driver.switch_to.new_window(type_hint)
+        new_page = self._driver.context.new_page()
+        self._driver.current = new_page
 
     def switch_to_latest_window(self, timeout: int = 10) -> None:
-        """Wait for a new window to appear and switch focus to it.
+        """Wait for a new page/tab to appear and switch focus to it.
 
         Use this after an action (e.g. clicking a link with target="_blank")
-        that opens a new window asynchronously. Snapshots handles before
-        waiting, uses EC.new_window_is_opened to avoid polling with sleep,
-        then switches to the new handle identified by set difference.
+        that opens a new page asynchronously. Snapshots the context's pages
+        before waiting, polls for a page not in that snapshot (set
+        difference, not index — robust to unrelated pages opening/closing),
+        then makes it the active page for every subsequent action.
 
         Args:
-            timeout: Seconds to wait for the new window to appear.
+            timeout: Seconds to wait for the new page to appear.
         """
-        from selenium.webdriver.support import expected_conditions as EC
+        old_pages = set(self._driver.context.pages)
 
-        old_handles = set(self._driver.window_handles)
+        def _new_page_appeared() -> bool:
+            return bool(set(self._driver.context.pages) - old_pages)
+
+        # sleep must round-trip through Playwright (wait_for_timeout), not a
+        # bare time.sleep() — context.pages only updates via background push
+        # events, which a plain Python sleep never gives the connection a
+        # chance to process. See expected_states.poll_until for the measured
+        # symptom (confirmed against a real browser).
         self._wm.wait_for(
-            EC.new_window_is_opened(list(old_handles)),
+            lambda: es.poll_until(
+                _new_page_appeared, timeout, "new window to appear",
+                sleep=lambda s: self._driver.wait_for_timeout(s * 1000),
+            ),
             "new window to appear",
             timeout=timeout,
         )
-        new_handles = set(self._driver.window_handles) - old_handles
-        if not new_handles:
+        new_pages = set(self._driver.context.pages) - old_pages
+        if not new_pages:
             raise ElementActionError(
                 "No new window handle found after waiting",
                 element_name="switch_to_latest_window",
             )
-        new_handle = new_handles.pop()
-        self._driver.switch_to.window(new_handle)
+        new_page = new_pages.pop()
+        new_page.wait_for_load_state()
+        self._driver.current = new_page
+        new_page.bring_to_front()
 
     def execute_script(self, script: str) -> Any:
         """Execute an arbitrary JavaScript string in the current browser context.
+
+        Wrapped as an IIFE so multi-statement scripts and explicit ``return``
+        (the convention Selenium's ``execute_script`` supported) both work —
+        Playwright's ``page.evaluate()`` treats a bare string as a single
+        expression, not a function body.
 
         Args:
             script: JavaScript to execute.
 
         Returns:
-            The value returned by the script (if any), as reported by Selenium.
+            The value returned by the script (if any).
         """
         logger.debug("execute_script: %s", script[:120])
-        return self._driver.execute_script(script)
+        return self._driver.evaluate(f"() => {{ {script} }}")
 
-    def scroll_into_view(self, element: WebElement) -> None:
-        """Scroll the element into the viewport via JavaScript."""
-        self._driver.execute_script(
-            "arguments[0].scrollIntoView({behavior:'smooth',block:'center'});",
-            element,
-        )
+    def scroll_into_view(self, element: Locator) -> None:
+        """Scroll the element into the viewport."""
+        element.scroll_into_view_if_needed()
 
     def take_screenshot(self, name: str) -> Optional[str]:
         """Take a screenshot and return the saved file path."""
         return self._screenshots.capture(self._driver, name)
-
-    # ------------------------------------------------------------------
-    # Stale element protection
-    # ------------------------------------------------------------------
-
-    def retry_on_stale(
-        self,
-        action_fn: Callable[[], T],
-        retries: int = DEFAULT_STALE_RETRY_COUNT,
-    ) -> T:
-        """Execute ``action_fn`` and retry on :class:`StaleElementReferenceException`.
-
-        Args:
-            action_fn: Zero-argument callable that may raise ``StaleElementReferenceException``.
-            retries: Maximum number of retry attempts.
-
-        Returns:
-            The return value of ``action_fn``.
-        """
-        last_exc: Optional[Exception] = None
-        for attempt in range(retries + 1):
-            try:
-                return action_fn()
-            except StaleElementReferenceException as exc:
-                last_exc = exc
-                logger.debug("StaleElementReferenceException on attempt %d/%d", attempt + 1, retries)
-        raise ElementActionError(
-            f"Element stale after {retries} retries: {last_exc}"
-        )

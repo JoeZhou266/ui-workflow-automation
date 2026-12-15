@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from selenium.webdriver.remote.webdriver import WebDriver
+from playwright.sync_api import Page
 
 from src.core.constants import SCREENSHOT_DATE_FORMAT, SCREENSHOT_DIR
 from src.core.logger import get_logger
@@ -21,14 +21,14 @@ class ScreenshotManager:
 
     def capture(
         self,
-        driver: WebDriver,
+        driver: Page,
         name: str,
         subdirectory: str = "",
     ) -> Optional[str]:
         """Take a screenshot and save it.
 
         Args:
-            driver: The active WebDriver instance.
+            driver: The active Playwright Page (or ActivePage proxy).
             name: Descriptive name for the screenshot (used in filename).
             subdirectory: Optional subdirectory under the base screenshots dir.
 
@@ -44,7 +44,7 @@ class ScreenshotManager:
         file_path = target_dir / filename
 
         try:
-            driver.save_screenshot(str(file_path))
+            driver.screenshot(path=str(file_path))
             logger.info("Screenshot saved: %s", file_path)
             return str(file_path)
         except Exception as exc:

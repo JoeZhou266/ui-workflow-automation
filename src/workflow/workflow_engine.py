@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from typing import Optional
 
-from selenium.webdriver.remote.webdriver import WebDriver
+from playwright.sync_api import Page
 
 from src.actions.action_factory import ActionFactory
 from src.actions.value_resolver import resolve_dynamic_value
@@ -46,7 +46,7 @@ class WorkflowEngine:
 
     def __init__(
         self,
-        driver: WebDriver,
+        driver: Page,
         definition: WorkflowDefinition,
         base_url: str = "",
         default_wait_timeout: int = 10,

@@ -3,46 +3,52 @@ from __future__ import annotations
 
 import pytest
 from unittest.mock import MagicMock, patch
-from selenium.webdriver.common.by import By
 
-from src.core.exceptions import LocatorResolutionError
 from src.locators.locator_resolver import LocatorResolver
 from src.models.workflow_models import ElementDefinition, LocatorDefinition
 from src.core.enums import ActionType, ElementType
 
 
+@pytest.fixture
+def mock_scope():
+    """A stand-in for a Playwright Page/Locator — just records how it was called."""
+    scope = MagicMock()
+    scope.locator.return_value = "resolved-locator"
+    scope.get_by_role.return_value = "resolved-role-locator"
+    return scope
+
+
 class TestLocatorResolver:
-    @pytest.mark.parametrize("by,expected", [
-        ("id", By.ID),
-        ("name", By.NAME),
-        ("class_name", By.CLASS_NAME),
-        ("css_selector", By.CSS_SELECTOR),
-        ("xpath", By.XPATH),
-        ("link_text", By.LINK_TEXT),
-        ("partial_link_text", By.PARTIAL_LINK_TEXT),
-        ("tag_name", By.TAG_NAME),
+    @pytest.mark.parametrize("by,expected_call", [
+        ("id", ('[id="selector"]',)),
+        ("name", ('[name="selector"]',)),
+        ("class_name", (".selector",)),
+        ("css_selector", ("selector",)),
+        ("xpath", ("xpath=selector",)),
+        ("tag_name", ("selector",)),
     ])
-    def test_resolve_all_strategies(self, by, expected):
+    def test_resolve_locator_strategies(self, mock_scope, by, expected_call):
         locator = LocatorDefinition(by=by, value="selector")
-        result_by, result_value = LocatorResolver.resolve(locator)
-        assert result_by == expected
-        assert result_value == "selector"
+        result = LocatorResolver.resolve(locator, mock_scope)
+        mock_scope.locator.assert_called_once_with(*expected_call)
+        assert result == "resolved-locator"
 
-    def test_resolve_preserves_selector_value(self):
+    def test_resolve_link_text_uses_get_by_role_exact(self, mock_scope):
+        locator = LocatorDefinition(by="link_text", value="Click here")
+        result = LocatorResolver.resolve(locator, mock_scope)
+        mock_scope.get_by_role.assert_called_once_with("link", name="Click here", exact=True)
+        assert result == "resolved-role-locator"
+
+    def test_resolve_partial_link_text_uses_get_by_role_inexact(self, mock_scope):
+        locator = LocatorDefinition(by="partial_link_text", value="Click")
+        result = LocatorResolver.resolve(locator, mock_scope)
+        mock_scope.get_by_role.assert_called_once_with("link", name="Click", exact=False)
+        assert result == "resolved-role-locator"
+
+    def test_resolve_preserves_css_selector_value(self, mock_scope):
         locator = LocatorDefinition(by="css_selector", value=".my-class > input[type='text']")
-        _, value = LocatorResolver.resolve(locator)
-        assert value == ".my-class > input[type='text']"
-
-    def test_resolve_returns_tuple(self):
-        locator = LocatorDefinition(by="id", value="myId")
-        result = LocatorResolver.resolve(locator)
-        assert isinstance(result, tuple)
-        assert len(result) == 2
-
-    def test_resolve_with_element_name_context(self):
-        locator = LocatorDefinition(by="id", value="x")
-        by, _ = LocatorResolver.resolve(locator, element_name="Username Field")
-        assert by == By.ID
+        LocatorResolver.resolve(locator, mock_scope)
+        mock_scope.locator.assert_called_once_with(".my-class > input[type='text']")
 
     def test_supported_strategies_returns_list(self):
         strategies = LocatorResolver.supported_strategies()
@@ -57,17 +63,15 @@ class TestLocatorResolver:
         with pytest.raises(ValidationError):
             LocatorDefinition(by="data-testid", value="x")
 
-    def test_id_locator_resolves_correctly(self):
+    def test_id_locator_resolves_correctly(self, mock_scope):
         loc = LocatorDefinition(by="id", value="username")
-        by, val = LocatorResolver.resolve(loc)
-        assert by == By.ID
-        assert val == "username"
+        LocatorResolver.resolve(loc, mock_scope)
+        mock_scope.locator.assert_called_once_with('[id="username"]')
 
-    def test_xpath_locator(self):
+    def test_xpath_locator(self, mock_scope):
         locator = LocatorDefinition(by="xpath", value="//div[@class='foo']//input")
-        by, val = LocatorResolver.resolve(locator)
-        assert by == By.XPATH
-        assert val == "//div[@class='foo']//input"
+        LocatorResolver.resolve(locator, mock_scope)
+        mock_scope.locator.assert_called_once_with("xpath=//div[@class='foo']//input")
 
 
 # ---------------------------------------------------------------------------
