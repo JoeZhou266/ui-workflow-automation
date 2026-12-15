@@ -1,0 +1,27 @@
+{
+  "workflow_name": "Ref Validations Demo",
+  "start_url": "https://the-internet.herokuapp.com/login",
+  "tabs": [
+    {
+      "name": "Login",
+      "order": 1,
+      "pages": [
+        {
+          "name": "Login Page",
+          "order": 1,
+          "path": "/login",
+          "sections": [
+            {
+              "name": "Credentials",
+              "order": 1,
+              "elements": []
+            }
+          ],
+          "validations": [
+            { "$ref": "./validations/login_succeeded.json" }
+          ]
+        }
+      ]
+    }
+  ]
+}

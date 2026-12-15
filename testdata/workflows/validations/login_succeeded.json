@@ -1,0 +1,7 @@
+{
+  "name": "Login succeeded",
+  "condition": "visible",
+  "locator": { "by": "css_selector", "value": ".flash.success" },
+  "timeout": 5,
+  "on_fail": "abort"
+}
